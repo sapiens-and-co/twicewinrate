@@ -294,9 +294,12 @@ function ev7(cs){
 const S = {
   players:[[null,null],[null,null]],
   board:[null,null,null,null,null],                     // 5マス固定（フロップ3・ターン・リバー）
-  runs:[0,1,2].map(()=>[null,null,null,null,null]),     // ラン2以降の上書き。空きはボードの札を使う
+  runs:[0,1,2].map(()=>[null,null,null,null,null]),     // ラン2以降の上書き。空き（null）はボードの札を使う。OPEN はボードと別でまだ開いていない
   dead:[], showDead:false, R:2, acc:0, hero:0
 };
+/* 2026-12-02：ラン2を控えのまま、1本目のターンだけ開けるように。ラン2のマスの OPEN は
+   「ボードに札があっても、このランではまだ開いていない」。ボードの札を写した薄いマスでクリアを押すと OPEN になり、もう一度押すと元に戻る */
+const OPEN=-1;
 const DEF_RANK=12;                       // 既定で A を選んでおく
 let active=null, pickRank=DEF_RANK;
 
@@ -304,7 +307,7 @@ function usedCards(){
   const u=new Set();
   S.players.forEach(h=>h.forEach(c=>{if(c!=null)u.add(c)}));
   S.board.forEach(c=>{if(c!=null)u.add(c)});
-  for(let i=1;i<S.R;i++) S.runs[i].forEach(c=>{if(c!=null)u.add(c)});
+  for(let i=1;i<S.R;i++) S.runs[i].forEach(c=>{if(c!=null&&c!==OPEN)u.add(c)});
   S.dead.forEach(c=>u.add(c));
   return u;
 }
@@ -312,7 +315,7 @@ function usedCards(){
    ボードの札をそのまま使う。両方空のマスは、ランごとに別々に配る */
 function boardFor(r){
   const b=[];
-  for(let j=0;j<5;j++){ const own = r===0 ? null : S.runs[r][j]; b.push(own!=null?own:S.board[j]); }
+  for(let j=0;j<5;j++){ const own = r===0 ? null : S.runs[r][j]; b.push(own===OPEN?null:own!=null?own:S.board[j]); }
   return b;
 }
 const knownFor = r => boardFor(r).filter(c=>c!=null);
@@ -336,6 +339,7 @@ const isActive=(k,i,j)=>active&&active.k===k&&active.i===i&&active.j===j;
 function render(){
   syncLanes();
   /* --- players --- */
+  const prevEq=[...document.querySelectorAll("#players .eq")].map(e=>[e.className,e.innerHTML]);
   const pl=document.getElementById("players"); pl.innerHTML="";
   S.players.forEach((h,i)=>{
     const row=document.createElement("div"); row.className="p"+(S.hero===i?" hero":"");
@@ -346,8 +350,11 @@ function render(){
       el.onclick=e=>{e.stopPropagation(); openPick("p",i,j);};
       hand.appendChild(el);
     });
-    const eq=document.createElement("div"); eq.className="eq"; eq.id="eq"+i;
-    eq.innerHTML='<span class="wait">—</span>';
+    // 2026-12-02：マスを選んだだけで描き直したときも、前の勝率を残す（札が変われば show() がすぐ上書きする）
+    const old=prevEq[i] && {className:prevEq[i][0], innerHTML:prevEq[i][1]};
+    const eq=document.createElement("div"); eq.id="eq"+i;
+    if(old){ eq.className=old.className; eq.innerHTML=old.innerHTML; }
+    else { eq.className="eq"; eq.innerHTML='<span class="wait">—</span>'; }
     row.append(no,hand,eq);
     row.onclick=()=>{S.hero=i; render(); show();};
     pl.appendChild(row);
@@ -363,14 +370,15 @@ function render(){
     for(let j=0;j<5;j++){
       let c, ghost=false;
       if(kind==="b") c=S.board[j];
-      else { c=S.runs[ri][j]; if(c==null && S.board[j]!=null){ c=S.board[j]; ghost=true; } }
+      else { c=S.runs[ri][j]; if(c===OPEN) c=null; else if(c==null && S.board[j]!=null){ c=S.board[j]; ghost=true; } }
       const el=cardEl(c,{sel:isActive(kind,ri,j), cls:ghost?"ghost":""});
       el.onclick=()=>openPick(kind,ri,j);
       cc.appendChild(el);
     }
     row.append(l,cc); bd.appendChild(row);
   };
-  mkRow("ボード","","b",0);
+  // 2026-12-02：2 本以上のときは、ボードの行をラン1 の色・名前で出す
+  mkRow(S.R>1?"ラン1":"ボード", S.R>1?LANE[0]:"", "b",0);
   for(let i=1;i<S.R;i++) mkRow("ラン"+(i+1),LANE[i],"r",i);
 
   /* --- dead --- */
@@ -422,7 +430,7 @@ function getSlot(){
   const {k,i,j}=active;
   if(k==="p") return S.players[i][j];
   if(k==="b") return S.board[j] ?? null;
-  if(k==="r") return S.runs[i][j];
+  if(k==="r") return S.runs[i][j]===OPEN ? null : S.runs[i][j];
   return S.dead[j] ?? null;
 }
 function setSlot(c){
@@ -450,7 +458,12 @@ function clearSlot(){
   const at=allSlots().findIndex(x=>x.k===k&&x.i===i&&x.j===j);
   let removed=false;
   if(k==="p"){ removed=S.players[i][j]!=null; S.players[i][j]=null; }
-  else if(k==="r"){ removed=S.runs[i][j]!=null; S.runs[i][j]=null; }
+  else if(k==="r"){
+    // ボードの札を写しているマス（自分の札なし）なら OPEN に。OPEN なら元（ボードを写す）へ。自分の札があれば消す
+    if(S.runs[i][j]==null && S.board[j]!=null){ S.runs[i][j]=OPEN; removed=true; }
+    else if(S.runs[i][j]===OPEN){ S.runs[i][j]=null; removed=true; }
+    else { removed=S.runs[i][j]!=null; S.runs[i][j]=null; }
+  }
   else if(k==="b"){ removed=S.board[j]!=null; S.board[j]=null; }
   else if(k==="d" && j<S.dead.length){ S.dead.splice(j,1); removed=true; }
   syncLanes();
@@ -464,7 +477,7 @@ function clearSlot(){
 function slotVal(x){
   if(x.k==="p") return S.players[x.i][x.j];
   if(x.k==="b") return S.board[x.j];
-  if(x.k==="r") return S.runs[x.i][x.j];
+  if(x.k==="r") return S.runs[x.i][x.j]===OPEN ? null : S.runs[x.i][x.j];
   return S.dead[x.j] ?? null;
 }
 /* 1枚置いたら次の空き枠へ。ホールカードからボードまでは続けて送り、
@@ -686,11 +699,17 @@ function show(){
   }
   html+=`<span class="k">${R>1?R+"本合計の期待取り分":"期待取り分"}</span>`
       + `<span class="v wide" style="color:var(--good)">${pct(res.share[h],2)}</span>`;
-  if(R>1){
+  // 2026-12-02：ランごとに開いている札が違う（1本目だけターンを開いた など）ときは、1本のときとの比べは出さない
+  const ahead = R>1 && res.known.some(k=>k.length!==res.known[0].length || k.some((c,j)=>c!==res.known[0][j]));
+  if(R>1 && !ahead){
     html+=`<span class="k">取り分のブレ（標準偏差）</span><span class="v">${pct(res.sd1[h])}</span>`+
           `<span class="v" style="color:var(--run2)"><span class="arrow">→</span> ${pct(res.sd[h])}</span>`;
+  } else if(ahead){
+    html+=`<span class="k">取り分のブレ（標準偏差）</span><span class="v wide" style="color:var(--run2)">${pct(res.sd[h])}</span>`;
   }
-  html+=`</div><div class="note">${R>1
+  html+=`</div><div class="note">${ahead
+    ? "開いている札がランごとに違うので、ランごとの勝率は別々です（まだ開いていないランは、先に開いた札を除いて計算）。"
+    : R>1
     ? "期待取り分は1本のときと同じ。減るのはブレだけです。"
     : "2本にすると、同じ期待値でブレが減ります。"}</div></div>`;
 
